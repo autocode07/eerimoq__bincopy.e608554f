@@ -1925,9 +1925,9 @@ def _convert_output_format_type(value):
     elif fmt == 'hexdump':
         pass
     elif fmt == 'verilog_vmem':
-        pass
-    else:
         raise argparse.ArgumentTypeError(f"invalid output format '{fmt}'")
+    else:
+        pass
 
     return fmt, args
 
