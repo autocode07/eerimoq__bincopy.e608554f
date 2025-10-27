@@ -2091,157 +2091,88 @@ def _do_fill(args):
 
 def _main():
     parser = argparse.ArgumentParser(
-        description='Various binary file format utilities.')
-
-    parser.add_argument('-d', '--debug', action='store_true')
-    parser.add_argument('--version',
-                        action='version',
-                        version=__version__,
-                        help='Print version information and exit.')
-
-    # Workaround to make the subparser required in Python 3.
-    subparsers = parser.add_subparsers(title='subcommands',
-                                       dest='subcommand')
-    subparsers.required = True
-
-    # The 'info' subparser.
-    subparser = subparsers.add_parser(
-        'info',
-        description='Print general information about given file(s).')
-    subparser.add_argument('-e', '--header-encoding',
-                           help=('File header encoding. Common encodings '
-                                 'include utf-8 and ascii.'))
-    subparser.add_argument(
-        '-s', '--word-size-bits',
-        default=8,
-        type=int,
-        help='Word size in number of bits (default: %(default)s).')
-    subparser.add_argument('binfile',
-                           nargs='+',
-                           help='One or more binary format files.')
-    subparser.set_defaults(func=_do_info)
-
-    # The 'convert' subparser.
-    subparser = subparsers.add_parser(
-        'convert',
-        description='Convert given file(s) to a single file.')
-    subparser.add_argument(
-        '-i', '--input-format',
-        action='append',
-        default=[],
-        type=_convert_input_format_type,
-        help=('Input format auto, srec, ihex, ti_txt, verilog_vmem, elf, or '
-              'binary[,<address>] (default: auto). This argument may be repeated, '
-              'selecting the input format for each input file.'))
-    subparser.add_argument(
-        '-o', '--output-format',
-        default='hexdump',
-        type=_convert_output_format_type,
-        help=('Output format srec, ihex, ti_txt, verilog_vmem, binary or hexdump '
-              '(default: %(default)s).'))
-    subparser.add_argument(
-        '-s', '--word-size-bits',
-        default=8,
-        type=int,
-        help='Word size in number of bits (default: %(default)s).')
-    subparser.add_argument('-w', '--overwrite',
-                           action='store_true',
-                           help='Overwrite overlapping data segments.')
-    subparser.add_argument('infiles',
-                           nargs='+',
-                           help='One or more binary format files.')
-    subparser.add_argument('outfile',
-                           help='Output file, or - to print to standard output.')
-    subparser.set_defaults(func=_do_convert)
-
-    # The 'pretty' subparser.
-    subparser = subparsers.add_parser(
-        'pretty',
-        description='Make given binary format file pretty by colorizing it.')
-    subparser.add_argument(
-        'binfile',
-        nargs='?',
-        help='A binary format file, or omitted to read from stdin.')
-    subparser.set_defaults(func=_do_pretty)
-
-    # The 'as_srec' subparser.
-    subparser = subparsers.add_parser(
-        'as_srec',
-        description='Print given file(s) as Motorola S-records.')
-    subparser.add_argument('binfile',
-                           nargs='+',
-                           help='One or more binary format files.')
-    subparser.set_defaults(func=_do_as_srec)
-
-    # The 'as_ihex' subparser.
-    subparser = subparsers.add_parser(
-        'as_ihex',
-        description='Print given file(s) as Intel HEX.')
-    subparser.add_argument('binfile',
-                           nargs='+',
-                           help='One or more binary format files.')
-    subparser.set_defaults(func=_do_as_ihex)
-
-    # The 'as_hexdump' subparser.
-    subparser = subparsers.add_parser(
-        'as_hexdump',
-        description='Print given file(s) as hexdumps.')
-    subparser.add_argument('binfile',
-                           nargs='+',
-                           help='One or more binary format files.')
-    subparser.set_defaults(func=_do_as_hexdump)
-
-    # The 'as_ti_txt' subparser.
-    subparser = subparsers.add_parser(
-        'as_ti_txt',
-        description='Print given file(s) as TI-TXT.')
-    subparser.add_argument('binfile',
-                           nargs='+',
-                           help='One or more binary format files.')
-    subparser.set_defaults(func=_do_as_ti_txt)
-
-    # The 'as_verilog_vmem' subparser.
-    subparser = subparsers.add_parser(
-        'as_verilog_vmem',
-        description='Print given file(s) as Verilog VMEM.')
-    subparser.add_argument('binfile',
-                           nargs='+',
-                           help='One or more binary format files.')
-    subparser.set_defaults(func=_do_as_verilog_vmem)
-
-    # The 'fill' subparser.
-    subparser = subparsers.add_parser(
-        'fill',
-        description='Fill empty space between segments.')
-    subparser.add_argument(
-        '-v', '--value',
-        type=Integer(0, 255),
-        default=255,
-        help=('The value which is used to fill the empty space. Must be in '
-              'the range 0..255 (default: %(default)s).'))
-    subparser.add_argument(
-        '-m', '--max-words',
-        type=Integer(0, None),
-        help=('The maximum number of words to fill between the segments. Empty '
-              'space which larger than this is not touched.'))
-    subparser.add_argument('infile',
-                           help='Binary format file to fill.')
-    subparser.add_argument(
-        'outfile',
-        nargs='?',
-        help=('Output file, or - to print to standard output. Modifies the '
-              'input file if omitted.'))
-    subparser.set_defaults(func=_do_fill)
-
+        description='Mangling of various file formats that conveys binary information.')
+    
+    parser.add_argument('--version', action='version', version=__version__)
+    
+    subparsers = parser.add_subparsers(dest='command', help='Available commands')
+    
+    # Info command
+    info_parser = subparsers.add_parser('info', help='Display information about binary files')
+    info_parser.add_argument('binfile', nargs='+', help='Binary file(s) to analyze')
+    info_parser.add_argument('--header-encoding', default='utf-8', 
+                           help='Header encoding (default: utf-8)')
+    info_parser.add_argument('--word-size-bits', type=int, default=DEFAULT_WORD_SIZE_BITS,
+                           help=f'Word size in bits (default: {DEFAULT_WORD_SIZE_BITS})')
+    info_parser.set_defaults(func=_do_info)
+    
+    # Convert command
+    convert_parser = subparsers.add_parser('convert', help='Convert between file formats')
+    convert_parser.add_argument('infiles', nargs='+', help='Input files')
+    convert_parser.add_argument('outfile', help='Output file (use - for stdout)')
+    convert_parser.add_argument('-i', '--input-format', action='append', 
+                              type=_convert_input_format_type, default=[],
+                              help='Input format (auto, srec, ihex, binary, ti_txt, verilog_vmem, elf)')
+    convert_parser.add_argument('-o', '--output-format', type=_convert_output_format_type,
+                              default=('srec', (32, 32)),
+                              help='Output format (srec, ihex, binary, hexdump, ti_txt, verilog_vmem)')
+    convert_parser.add_argument('--overwrite', action='store_true',
+                              help='Allow overwriting overlapping segments')
+    convert_parser.add_argument('--word-size-bits', type=int, default=DEFAULT_WORD_SIZE_BITS,
+                              help=f'Word size in bits (default: {DEFAULT_WORD_SIZE_BITS})')
+    convert_parser.set_defaults(func=_do_convert)
+    
+    # Pretty command
+    pretty_parser = subparsers.add_parser('pretty', help='Pretty print with syntax highlighting')
+    pretty_parser.add_argument('binfile', nargs='?', help='Binary file (stdin if not provided)')
+    pretty_parser.set_defaults(func=_do_pretty)
+    
+    # as_srec command
+    srec_parser = subparsers.add_parser('as_srec', help='Convert to Motorola S-Records')
+    srec_parser.add_argument('binfile', nargs='+', help='Binary file(s)')
+    srec_parser.set_defaults(func=_do_as_srec)
+    
+    # as_ihex command
+    ihex_parser = subparsers.add_parser('as_ihex', help='Convert to Intel HEX')
+    ihex_parser.add_argument('binfile', nargs='+', help='Binary file(s)')
+    ihex_parser.set_defaults(func=_do_as_ihex)
+    
+    # as_hexdump command
+    hexdump_parser = subparsers.add_parser('as_hexdump', help='Display as hexdump')
+    hexdump_parser.add_argument('binfile', nargs='+', help='Binary file(s)')
+    hexdump_parser.set_defaults(func=_do_as_hexdump)
+    
+    # as_ti_txt command
+    ti_txt_parser = subparsers.add_parser('as_ti_txt', help='Convert to TI-TXT')
+    ti_txt_parser.add_argument('binfile', nargs='+', help='Binary file(s)')
+    ti_txt_parser.set_defaults(func=_do_as_ti_txt)
+    
+    # as_verilog_vmem command
+    vmem_parser = subparsers.add_parser('as_verilog_vmem', help='Convert to Verilog VMEM')
+    vmem_parser.add_argument('binfile', nargs='+', help='Binary file(s)')
+    vmem_parser.set_defaults(func=_do_as_verilog_vmem)
+    
+    # fill command
+    fill_parser = subparsers.add_parser('fill', help='Fill gaps between segments')
+    fill_parser.add_argument('infile', help='Input file')
+    fill_parser.add_argument('-o', '--outfile', help='Output file (default: overwrite input)')
+    fill_parser.add_argument('--value', type=Integer, default=0xff,
+                           help='Fill value (default: 0xff)')
+    fill_parser.add_argument('--max-words', type=int,
+                           help='Maximum words to fill between segments')
+    fill_parser.set_defaults(func=_do_fill)
+    
     args = parser.parse_args()
-
-    if args.debug:
-        args.func(args)
-    else:
+    
+    if hasattr(args, 'func'):
         try:
             args.func(args)
-        except BaseException as e:
-            sys.exit('error: ' + str(e))
+        except Error as e:
+            sys.exit(str(e))
+        except UnsupportedFileFormatError as e:
+            sys.exit(str(e))
+    else:
+        parser.print_help()
 
 
 if __name__ == '__main__':
