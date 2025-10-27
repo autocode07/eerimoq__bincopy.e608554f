@@ -1064,21 +1064,6 @@ class BinFile:
         word_size_bytes = None
 
         for word in words:
-            if not word.startswith('@'):
-                length = len(word)
-
-                if (length % 2) != 0:
-                    raise Error('Invalid word length.')
-
-                length //= 2
-
-                if word_size_bytes is None:
-                    word_size_bytes = length
-                elif length != word_size_bytes:
-                    raise Error(
-                        f'Mixed word lengths {length} and {word_size_bytes}.')
-
-        for word in words:
             if word.startswith('@'):
                 if address is not None:
                     self._segments.add(Segment(address,
