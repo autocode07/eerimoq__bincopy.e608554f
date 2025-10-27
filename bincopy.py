@@ -1328,26 +1328,25 @@ class BinFile:
         """
 
         def i32hex(address, extended_linear_address, data_address):
-            if address > 0xffffffff:
-                raise Error(
-                    'cannot address more than 4 GB in I32HEX files (32 '
-                    'bits addresses)')
-
-            address_upper_16_bits = (address >> 16)
-            address &= 0xffff
-
-            # All segments are sorted by address. Update the
-            # extended linear address when required.
-            if address_upper_16_bits > extended_linear_address:
-                extended_linear_address = address_upper_16_bits
+            """Handle 32-bit addressing for Intel HEX format with Extended Linear Address records."""
+            # Calculate the upper 16 bits of the current address
+            address_upper = address >> 16
+    
+            # Check if we need to update the extended linear address
+            if address_upper != extended_linear_address:
+                extended_linear_address = address_upper
+                # Create Extended Linear Address record
                 packed = pack_ihex(
                     IHEX_EXTENDED_LINEAR_ADDRESS,
                     0,
                     2,
                     binascii.unhexlify(f'{extended_linear_address:04X}'))
                 data_address.append(packed)
-
-            return address, extended_linear_address
+    
+            # Return the lower 16 bits of the address
+            address_lower = address & 0xFFFF
+    
+            return address_lower, extended_linear_address
 
         def i16hex(address, extended_segment_address, data_address):
             if address > 16 * 0xffff + 0xffff:
