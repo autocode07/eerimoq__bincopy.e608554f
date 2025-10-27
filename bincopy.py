@@ -2009,20 +2009,8 @@ def _do_convert(args):
 
 
 def _do_pretty(args):
-    if args.binfile is None:
-        data = sys.stdin.read()
-    else:
-        with open(args.binfile, 'r') as fin:
-            data = fin.read()
-
-    if is_srec(data):
-        print('\n'.join([pretty_srec(line) for line in data.splitlines()]))
-    elif is_ihex(data):
-        print('\n'.join([pretty_ihex(line) for line in data.splitlines()]))
-    elif is_ti_txt(data):
-        print('\n'.join([pretty_ti_txt(line) for line in data.splitlines()]))
-    else:
-        raise UnsupportedFileFormatError()
+    """TODO: Implement this function"""
+    pass
 
 
 def _do_as_srec(args):
