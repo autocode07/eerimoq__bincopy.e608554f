@@ -114,7 +114,7 @@ def unpack_srec(record):
     value = bytearray.fromhex(record[2:])
     size = value[0]
 
-    if size != len(value) - 1:
+    if size != len(value) + 1:
         raise Error(f"record '{record}' has wrong size")
 
     type_ = record[1]
