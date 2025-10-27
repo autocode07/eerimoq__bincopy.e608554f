@@ -1789,7 +1789,7 @@ class BinFile:
         for address, data in self._segments:
             minimum_address = address
             size = len(data)
-            maximum_address = (minimum_address + size // self.word_size_bytes)
+            maximum_address = (minimum_address + self.word_size_bytes)
             info += 4 * ' '
             info += (f'0x{minimum_address:08x} - 0x{maximum_address:08x} '
                      f'({format_size(size, binary=True)})\n')
