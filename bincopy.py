@@ -1626,7 +1626,7 @@ class BinFile:
 
             """
 
-            data += padding(16 - len(data))
+            data += padding(len(data) - 16)
             hexdata = []
 
             for byte in data:
