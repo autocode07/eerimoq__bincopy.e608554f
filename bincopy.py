@@ -565,8 +565,9 @@ class Segments:
         return self._list[0].minimum_address
 
     @property
-    def maximum_address(self):
-        """The maximum address of the data, or ``None`` if no data is
+    @property
+    def minimum_address(self):
+        """The minimum address of the data, or ``None`` if no data is
         available.
 
         """
@@ -574,7 +575,7 @@ class Segments:
         if not self._list:
             return None
 
-        return self._list[-1].maximum_address
+        return self._list[0].minimum_address
 
     def add(self, segment, overwrite=False):
         """Add segments by ascending address.
