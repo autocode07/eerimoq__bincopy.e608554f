@@ -48,7 +48,8 @@ class Error(Exception):
 class UnsupportedFileFormatError(Error):
 
     def __str__(self):
-        return 'Unsupported file format.'
+        """TODO: Implement this function"""
+        return "unsupported file format"
 
 
 class AddDataError(Error):
