@@ -1862,11 +1862,7 @@ def _convert_input_format_type(value):
         address = 0
 
         if len(items) >= 2:
-            try:
-                address = int(items[1], 0)
-            except ValueError:
-                raise argparse.ArgumentTypeError(
-                    f"invalid binary address '{items[1]}'")
+            pass
 
         args = (address, )
     elif fmt in ['ihex', 'srec', 'auto', 'ti_txt', 'verilog_vmem', 'elf']:
