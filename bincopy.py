@@ -41,7 +41,6 @@ class Error(Exception):
     """Bincopy base exception.
 
     """
-
     pass
 
 
