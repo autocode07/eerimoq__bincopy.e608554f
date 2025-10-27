@@ -1376,10 +1376,7 @@ class BinFile:
             return address_lower, extended_segment_address
 
         def i8hex(address):
-            if address > 0xffff:
-                raise Error(
-                    'cannot address more than 64 kB in I8HEX files (16 '
-                    'bits addresses)')
+            pass
 
         data_address = []
         extended_segment_address = 0
