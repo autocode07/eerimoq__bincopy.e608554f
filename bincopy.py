@@ -723,46 +723,195 @@ class BinFile:
 
     """
 
-    def __init__(self,
-                 filenames=None,
-                 overwrite=False,
-                 word_size_bits=DEFAULT_WORD_SIZE_BITS,
-                 header_encoding='utf-8'):
-        if (word_size_bits % 8) != 0:
-            raise Error(
-                f'word size must be a multiple of 8 bits, but got {word_size_bits} '
-                f'bits')
-
-        self.word_size_bits = word_size_bits
-        self.word_size_bytes = (word_size_bits // 8)
-        self._header_encoding = header_encoding
-        self._header = None
-        self._execution_start_address = None
-        self._segments = Segments(self.word_size_bytes)
-
-        if filenames is not None:
-            if isinstance(filenames, str):
-                filenames = [filenames]
-
-            for filename in filenames:
-                self.add_file(filename, overwrite=overwrite)
-
-    def __setitem__(self, key, data):
-        """Write data to given absolute address or address range.
+    @property
+    def minimum_address(self):
+        """The minimum address of the data, or ``None`` if the file is empty.
 
         """
 
-        if isinstance(key, slice):
-            if key.start is None:
-                address = self.minimum_address
-            else:
-                address = key.start
-        else:
-            address = key
-            data = hex((0x80 << (8 * self.word_size_bytes)) | data)
-            data = binascii.unhexlify(data[4:])
+        minimum_address = self._segments.minimum_address
 
-        self.add_binary(data, address, overwrite=True)
+        if minimum_address is not None:
+            minimum_address //= self.word_size_bytes
+
+        return minimum_address
+
+    def add_verilog_vmem(self, data, overwrite=False):
+        address = None
+        chunk = b''
+        words = re.split(r'\s+', comment_remover(data).strip())
+        word_size_bytes = None
+
+        for word in words:
+            if not word.startswith('@'):
+                length = len(word)
+
+                if (length % 2) != 0:
+                    raise Error('Invalid word length.')
+
+                length //= 2
+
+                if word_size_bytes is None:
+                    word_size_bytes = length
+                elif length != word_size_bytes:
+                    raise Error(
+                        f'Mixed word lengths {length} and {word_size_bytes}.')
+
+        for word in words:
+            if word.startswith('@'):
+                if address is not None:
+                    self._segments.add(Segment(address,
+                                               address + len(chunk),
+                                               chunk,
+                                               self.word_size_bytes))
+
+                address = int(word[1:], 16) * word_size_bytes
+                chunk = b''
+            else:
+                chunk += bytes.fromhex(word)
+
+        if address is not None and chunk:
+            self._segments.add(Segment(address,
+                                       address + len(chunk),
+                                       chunk,
+                                       self.word_size_bytes))
+
+    def add_srec_file(self, filename, overwrite=False):
+        """Open given Motorola S-Records file and add its records. Set
+        `overwrite` to ``True`` to allow already added data to be
+        overwritten.
+
+        """
+
+        with open(filename, 'r') as fin:
+            self.add_srec(fin.read(), overwrite)
+
+    @property
+    def execution_start_address(self):
+        """The execution start address, or ``None`` if missing.
+
+        """
+
+        return self._execution_start_address
+
+    def info(self):
+        """Return a string of human readable information about the binary
+        file.
+
+        .. code-block:: python
+
+           >>> print(binfile.info())
+           Data ranges:
+
+               0x00000100 - 0x00000140 (64 bytes)
+
+        """
+
+        info = ''
+
+        if self._header is not None:
+            if self._header_encoding is None:
+                header = ''
+
+                for b in self.header:
+                    if chr(b) in string.printable:
+                        header += chr(b)
+                    else:
+                        header += f'\\x{b:02x}'
+            else:
+                header = self.header
+
+            info += f'Header:                  "{header}"\n'
+
+        if self.execution_start_address is not None:
+            info += (f'Execution start address: '
+                     f'0x{self.execution_start_address:08x}\n')
+
+        info += 'Data ranges:\n\n'
+
+        for address, data in self._segments:
+            minimum_address = address
+            size = len(data)
+            maximum_address = (minimum_address + size // self.word_size_bytes)
+            info += 4 * ' '
+            info += (f'0x{minimum_address:08x} - 0x{maximum_address:08x} '
+                     f'({format_size(size, binary=True)})\n')
+
+        return info
+
+    @execution_start_address.setter
+    def execution_start_address(self, address):
+        self._execution_start_address = address
+
+    def add_file(self, filename, overwrite=False):
+        """Open given file and add its data by guessing its format. The format
+        must be Motorola S-Records, Intel HEX, TI-TXT. Set `overwrite`
+        to ``True`` to allow already added data to be overwritten.
+
+        """
+
+        with open(filename, 'r') as fin:
+            try:
+                data = fin.read()
+            except UnicodeDecodeError:
+                raise UnsupportedFileFormatError()
+
+        self.add(data, overwrite)
+
+    def crop(self, minimum_address, maximum_address):
+        """Keep given range and discard the rest.
+
+        `minimum_address` is the first word address to keep
+        (including).
+
+        `maximum_address` is the last word address to keep
+        (excluding).
+
+        """
+
+        minimum_address *= self.word_size_bytes
+        maximum_address *= self.word_size_bytes
+        maximum_address_address = self._segments.maximum_address
+        self._segments.remove(0, minimum_address)
+        self._segments.remove(maximum_address, maximum_address_address)
+
+    def add_elf(self, data, overwrite=True):
+        """Add given ELF data.
+
+        """
+
+        elffile = ELFFile(BytesIO(data))
+
+        self.execution_start_address = elffile.header['e_entry']
+
+        for segment in elffile.iter_segments():
+            if segment['p_type'] != 'PT_LOAD':
+                 continue
+
+            segment_address = segment['p_paddr']
+            segment_offset = segment['p_offset']
+            segment_size = segment['p_filesz']
+
+            for section in elffile.iter_sections():
+                offset = section['sh_offset']
+                size = section['sh_size']
+                address = segment_address + offset - segment_offset
+
+                if size == 0:
+                    continue
+
+                if segment_offset <= offset < segment_offset + segment_size:
+                    if section['sh_type'] == 'SHT_NOBITS':
+                        continue
+
+                    if (section['sh_flags'] & SH_FLAGS.SHF_ALLOC) == 0:
+                        continue
+
+                    self._segments.add(Segment(address,
+                                               address + size,
+                                               data[offset:offset + size],
+                                               self.word_size_bytes),
+                                       overwrite)
 
     def __getitem__(self, key):
         """Read data from given absolute address or address range.
@@ -787,175 +936,222 @@ class BinFile:
 
             return int(binascii.hexlify(self.as_binary(key, key + 1)), 16)
 
-
-    def __len__(self):
-        """Number of words in the file.
+    def add_microchip_hex_file(self, filename, overwrite=False):
+        """Open given Microchip HEX file and add its contents. Set `overwrite`
+        to ``True`` to allow already added data to be overwritten.
 
         """
 
-        length = sum([len(segment.data) for segment in self.segments])
-        length //= self.word_size_bytes
-
-        return length
+        with open(filename, 'r') as fin:
+            self.add_microchip_hex(fin.read(), overwrite)
 
     def __iadd__(self, other):
         self.add_srec(other.as_srec())
 
         return self
 
-    def __str__(self):
-        return str(self._segments)
+    def as_hexdump(self):
+        """Format the binary file as a hexdump and return it as a string.
 
-    @property
-    def execution_start_address(self):
-        """The execution start address, or ``None`` if missing.
-
-        """
-
-        return self._execution_start_address
-
-    @execution_start_address.setter
-    def execution_start_address(self, address):
-        self._execution_start_address = address
-
-    @property
-    def minimum_address(self):
-        """The minimum address of the data, or ``None`` if the file is empty.
+        >>> print(binfile.as_hexdump())
+        00000100  21 46 01 36 01 21 47 01  36 00 7e fe 09 d2 19 01  |!F.6.!G.6.~.....|
+        00000110  21 46 01 7e 17 c2 00 01  ff 5f 16 00 21 48 01 19  |!F.~....._..!H..|
+        00000120  19 4e 79 23 46 23 96 57  78 23 9e da 3f 01 b2 ca  |.Ny#F#.Wx#..?...|
+        00000130  3f 01 56 70 2b 5e 71 2b  72 2b 73 21 46 01 34 21  |?.Vp+^q+r+s!F.4!|
 
         """
 
-        minimum_address = self._segments.minimum_address
+        # Empty file?
+        if len(self) == 0:
+            return '\n'
 
-        if minimum_address is not None:
-            minimum_address //= self.word_size_bytes
+        non_dot_characters = set(string.printable)
+        non_dot_characters -= set(string.whitespace)
+        non_dot_characters |= set(' ')
 
-        return minimum_address
+        def align_to_line(address):
+            return address - (address % (16 // self.word_size_bytes))
 
-    @property
-    def maximum_address(self):
-        """The maximum address of the data plus one, or ``None`` if the file
-        is empty.
+        def padding(length):
+            return [None] * length
+
+        def format_line(address, data):
+            """`data` is a list of integers and None for unused elements.
+
+            """
+
+            data += padding(16 - len(data))
+            hexdata = []
+
+            for byte in data:
+                if byte is not None:
+                    elem = f'{byte:02x}'
+                else:
+                    elem = '  '
+
+                hexdata.append(elem)
+
+            first_half = ' '.join(hexdata[0:8])
+            second_half = ' '.join(hexdata[8:16])
+            text = ''
+
+            for byte in data:
+                if byte is None:
+                    text += ' '
+                elif chr(byte) in non_dot_characters:
+                    text += chr(byte)
+                else:
+                    text += '.'
+
+            return (f'{address:08x}  {first_half:23s}  {second_half:23s}  |'
+                    f'{text:16s}|')
+
+        # Format one line at a time.
+        lines = []
+        line_address = align_to_line(self.minimum_address)
+        line_data = []
+
+        for chunk in self._segments.chunks(16 // self.word_size_bytes,
+                                           16 // self.word_size_bytes):
+            aligned_chunk_address = align_to_line(chunk.address)
+
+            if aligned_chunk_address > line_address:
+                lines.append(format_line(line_address, line_data))
+
+                if aligned_chunk_address > line_address + 16:
+                    lines.append('...')
+
+                line_address = aligned_chunk_address
+                line_data = []
+
+            line_data += padding((chunk.address - line_address) * self.word_size_bytes
+                                 - len(line_data))
+            line_data += [byte for byte in chunk.data]
+
+        lines.append(format_line(line_address, line_data))
+
+        return '\n'.join(lines) + '\n'
+
+    def as_array(self, minimum_address=None, padding=None, separator=', '):
+        """Format the binary file as a string values separated by given
+        separator `separator`. This function can be used to generate
+        array initialization code for C and other languages.
+
+        `minimum_address` is the absolute minimum address of the
+        resulting binary data. By default this is the minimum address
+        in the binary.
+
+        `padding` is the word value of the padding between
+        non-adjacent segments. Give as a bytes object of length 1 when
+        the word size is 8 bits, length 2 when the word size is 16
+        bits, and so on. By default the padding is ``b'\\xff' *
+        word_size_bytes``.
+
+        >>> binfile.as_array()
+        '0x21, 0x46, 0x01, 0x36, 0x01, 0x21, 0x47, 0x01, 0x36, 0x00, 0x7e,
+         0xfe, 0x09, 0xd2, 0x19, 0x01, 0x21, 0x46, 0x01, 0x7e, 0x17, 0xc2,
+         0x00, 0x01, 0xff, 0x5f, 0x16, 0x00, 0x21, 0x48, 0x01, 0x19, 0x19,
+         0x4e, 0x79, 0x23, 0x46, 0x23, 0x96, 0x57, 0x78, 0x23, 0x9e, 0xda,
+         0x3f, 0x01, 0xb2, 0xca, 0x3f, 0x01, 0x56, 0x70, 0x2b, 0x5e, 0x71,
+         0x2b, 0x72, 0x2b, 0x73, 0x21, 0x46, 0x01, 0x34, 0x21'
 
         """
 
-        maximum_address = self._segments.maximum_address
+        binary_data = self.as_binary(minimum_address,
+                                     padding=padding)
+        words = []
 
-        if maximum_address is not None:
-            maximum_address //= self.word_size_bytes
+        for offset in range(0, len(binary_data), self.word_size_bytes):
+            word = 0
 
-        return maximum_address
+            for byte in binary_data[offset:offset + self.word_size_bytes]:
+                word <<= 8
+                word += byte
 
-    @property
-    def header(self):
-        """The binary file header, or ``None`` if missing. See
-        :class:`BinFile's<.BinFile>` `header_encoding` argument for
-        encoding options.
+            words.append(f'0x{word:02x}')
+
+        return separator.join(words)
+
+    def __setitem__(self, key, data):
+        """Write data to given absolute address or address range.
 
         """
 
-        if self._header_encoding is None:
-            return self._header
+        if isinstance(key, slice):
+            if key.start is None:
+                address = self.minimum_address
+            else:
+                address = key.start
         else:
-            return self._header.decode(self._header_encoding)
+            address = key
+            data = hex((0x80 << (8 * self.word_size_bytes)) | data)
+            data = binascii.unhexlify(data[4:])
 
-    @header.setter
-    def header(self, header):
-        if self._header_encoding is None:
-            if not isinstance(header, bytes):
-                raise TypeError(f'expected a bytes object, but got {type(header)}')
+        self.add_binary(data, address, overwrite=True)
 
-            self._header = header
-        else:
-            self._header = header.encode(self._header_encoding)
+    def as_ti_txt(self):
+        """Format the binary file as a TI-TXT file and return it as a string.
 
-    @property
-    def segments(self):
-        """The segments object. Can be used to iterate over all segments in
-        the binary.
-
-        Below is an example iterating over all segments, two in this
-        case, and printing them.
-
-        >>> for segment in binfile.segments:
-        ...     print(segment)
-        ...
-        Segment(address=0, data=bytearray(b'\\x00\\x01\\x02'))
-        Segment(address=10, data=bytearray(b'\\x03\\x04\\x05'))
-
-        All segments can be split into smaller pieces using the
-        `chunks(size=32, alignment=1)` method.
-
-        >>> for chunk in binfile.segments.chunks(2):
-        ...     print(chunk)
-        ...
-        Segment(address=0, data=bytearray(b'\\x00\\x01'))
-        Segment(address=2, data=bytearray(b'\\x02'))
-        Segment(address=10, data=bytearray(b'\\x03\\x04'))
-        Segment(address=12, data=bytearray(b'\\x05'))
-
-        Each segment can be split into smaller pieces using the
-        `chunks(size=32, alignment=1)` method on a single segment.
-
-        >>> for segment in binfile.segments:
-        ...     print(segment)
-        ...     for chunk in segment.chunks(2):
-        ...         print(chunk)
-        ...
-        Segment(address=0, data=bytearray(b'\\x00\\x01\\x02'))
-        Segment(address=0, data=bytearray(b'\\x00\\x01'))
-        Segment(address=2, data=bytearray(b'\\x02'))
-        Segment(address=10, data=bytearray(b'\\x03\\x04\\x05'))
-        Segment(address=10, data=bytearray(b'\\x03\\x04'))
-        Segment(address=12, data=bytearray(b'\\x05'))
+        >>> print(binfile.as_ti_txt())
+        @0100
+        21 46 01 36 01 21 47 01 36 00 7E FE 09 D2 19 01
+        21 46 01 7E 17 C2 00 01 FF 5F 16 00 21 48 01 19
+        19 4E 79 23 46 23 96 57 78 23 9E DA 3F 01 B2 CA
+        3F 01 56 70 2B 5E 71 2B 72 2B 73 21 46 01 34 21
+        q
 
         """
 
-        return self._segments
+        lines = []
+        number_of_data_words = TI_TXT_BYTES_PER_LINE // self.word_size_bytes
 
-    def add(self, data, overwrite=False):
-        """Add given data string by guessing its format. The format must be
-        Motorola S-Records, Intel HEX or TI-TXT. Set `overwrite` to
+        for segment in self._segments:
+            lines.append(f'@{segment.address:04X}')
+
+            for _, data in segment.chunks(number_of_data_words):
+                lines.append(' '.join(f'{byte:02X}' for byte in data))
+
+        lines.append('q')
+
+        return '\n'.join(lines) + '\n'
+
+    def as_verilog_vmem(self):
+        """Format the binary file as a Verilog VMEM file and return it as a string.
+
+        >>> print(binfile.as_verilog_vmem())
+
+        """
+
+        lines = []
+
+        if self._header is not None:
+            lines.append(f'/* {self.header} */')
+
+        for segment in self._segments:
+            for address, data in segment.chunks(32 // self.word_size_bytes):
+                words = []
+
+                for i in range(0, len(data), self.word_size_bytes):
+                    word = ''
+
+                    for byte in data[i:i + self.word_size_bytes]:
+                        word += f'{byte:02X}'
+
+                    words.append(word)
+
+                data_hex = ' '.join(words)
+                lines.append(f'@{address:08X} {data_hex}')
+
+        return '\n'.join(lines) + '\n'
+
+    def add_verilog_vmem_file(self, filename, overwrite=False):
+        """Open given Verilog VMEM file and add its contents. Set `overwrite` to
         ``True`` to allow already added data to be overwritten.
 
         """
 
-        if is_srec(data):
-            self.add_srec(data, overwrite)
-        elif is_ihex(data):
-            self.add_ihex(data, overwrite)
-        elif is_ti_txt(data):
-            self.add_ti_txt(data, overwrite)
-        elif is_verilog_vmem(data):
-            self.add_verilog_vmem(data, overwrite)
-        else:
-            raise UnsupportedFileFormatError()
-
-    def add_srec(self, records, overwrite=False):
-        """Add given Motorola S-Records string. Set `overwrite` to ``True`` to
-        allow already added data to be overwritten.
-
-        """
-
-        for record in StringIO(records):
-            record = record.strip()
-
-            # Ignore blank lines.
-            if not record:
-                continue
-
-            type_, address, size, data = unpack_srec(record)
-
-            if type_ == '0':
-                self._header = data
-            elif type_ in '123':
-                address *= self.word_size_bytes
-                self._segments.add(Segment(address,
-                                           address + size,
-                                           data,
-                                           self.word_size_bytes),
-                                   overwrite)
-            elif type_ in '789':
-                self.execution_start_address = address
+        with open(filename, 'r') as fin:
+            self.add_verilog_vmem(fin.read(), overwrite)
 
     def add_ihex(self, records, overwrite=False):
         """Add given Intel HEX records string. Set `overwrite` to ``True`` to
@@ -997,6 +1193,81 @@ class BinFile:
                 self.execution_start_address = int(binascii.hexlify(data), 16)
             else:
                 raise Error(f"expected type 1..5 in record {record}, but got {type_}")
+
+    def as_binary(self,
+                  minimum_address=None,
+                  maximum_address=None,
+                  padding=None):
+        """Return a byte string of all data within given address range.
+
+        `minimum_address` is the absolute minimum address of the
+        resulting binary data (including). By default this is the
+        minimum address in the binary.
+
+        `maximum_address` is the absolute maximum address of the
+        resulting binary data (excluding). By default this is the
+        maximum address in the binary plus one.
+
+        `padding` is the word value of the padding between
+        non-adjacent segments. Give as a bytes object of length 1 when
+        the word size is 8 bits, length 2 when the word size is 16
+        bits, and so on. By default the padding is ``b'\\xff' *
+        word_size_bytes``.
+
+        >>> binfile.as_binary()
+        bytearray(b'!F\\x016\\x01!G\\x016\\x00~\\xfe\\t\\xd2\\x19\\x01!F\\x01~\\x17\\xc2\\x00\\x01
+        \\xff_\\x16\\x00!H\\x01\\x19\\x19Ny#F#\\x96Wx#\\x9e\\xda?\\x01\\xb2\\xca?\\x01Vp+^q+r+s!
+        F\\x014!')
+
+        """
+
+        if len(self._segments) == 0:
+            return b''
+
+        if minimum_address is None:
+            current_maximum_address = self.minimum_address
+        else:
+            current_maximum_address = minimum_address
+
+        if maximum_address is None:
+            maximum_address = self.maximum_address
+
+        if current_maximum_address >= maximum_address:
+            return b''
+
+        if padding is None:
+            padding = b'\xff' * self.word_size_bytes
+
+        binary = bytearray()
+
+        for address, data in self._segments:
+            length = len(data) // self.word_size_bytes
+
+            # Discard data below the minimum address.
+            if address < current_maximum_address:
+                if address + length <= current_maximum_address:
+                    continue
+
+                offset = (current_maximum_address - address) * self.word_size_bytes
+                data = data[offset:]
+                length = len(data) // self.word_size_bytes
+                address = current_maximum_address
+
+            # Discard data above the maximum address.
+            if address + length > maximum_address:
+                if address < maximum_address:
+                    size = (maximum_address - address) * self.word_size_bytes
+                    data = data[:size]
+                    length = len(data) // self.word_size_bytes
+                elif maximum_address >= current_maximum_address:
+                    binary += padding * (maximum_address - current_maximum_address)
+                    break
+
+            binary += padding * (address - current_maximum_address)
+            binary += data
+            current_maximum_address = address + length
+
+        return binary
 
     def add_ti_txt(self, lines, overwrite=False):
         """Add given TI-TXT string `lines`. Set `overwrite` to ``True`` to
@@ -1057,96 +1328,25 @@ class BinFile:
         if not eof_found:
             raise Error("missing file terminator")
 
-    def add_verilog_vmem(self, data, overwrite=False):
-        address = None
-        chunk = b''
-        words = re.split(r'\s+', comment_remover(data).strip())
-        word_size_bytes = None
-
-        for word in words:
-            if not word.startswith('@'):
-                length = len(word)
-
-                if (length % 2) != 0:
-                    raise Error('Invalid word length.')
-
-                length //= 2
-
-                if word_size_bytes is None:
-                    word_size_bytes = length
-                elif length != word_size_bytes:
-                    raise Error(
-                        f'Mixed word lengths {length} and {word_size_bytes}.')
-
-        for word in words:
-            if word.startswith('@'):
-                if address is not None:
-                    self._segments.add(Segment(address,
-                                               address + len(chunk),
-                                               chunk,
-                                               self.word_size_bytes))
-
-                address = int(word[1:], 16) * word_size_bytes
-                chunk = b''
-            else:
-                chunk += bytes.fromhex(word)
-
-        if address is not None and chunk:
-            self._segments.add(Segment(address,
-                                       address + len(chunk),
-                                       chunk,
-                                       self.word_size_bytes))
-
-    def add_binary(self, data, address=0, overwrite=False):
-        """Add given data at given address. Set `overwrite` to ``True`` to
-        allow already added data to be overwritten.
+    def add_elf_file(self, filename, overwrite=False):
+        """Open given ELF file and add its contents. Set `overwrite` to
+        ``True`` to allow already added data to be overwritten.
 
         """
 
-        address *= self.word_size_bytes
-        self._segments.add(Segment(address,
-                                   address + len(data),
-                                   bytearray(data),
-                                   self.word_size_bytes),
-                           overwrite)
+        with open(filename, 'rb') as fin:
+            self.add_elf(fin.read(), overwrite)
 
-    def add_elf(self, data, overwrite=True):
-        """Add given ELF data.
+
+    def __len__(self):
+        """Number of words in the file.
 
         """
 
-        elffile = ELFFile(BytesIO(data))
+        length = sum([len(segment.data) for segment in self.segments])
+        length //= self.word_size_bytes
 
-        self.execution_start_address = elffile.header['e_entry']
-
-        for segment in elffile.iter_segments():
-            if segment['p_type'] != 'PT_LOAD':
-                 continue
-
-            segment_address = segment['p_paddr']
-            segment_offset = segment['p_offset']
-            segment_size = segment['p_filesz']
-
-            for section in elffile.iter_sections():
-                offset = section['sh_offset']
-                size = section['sh_size']
-                address = segment_address + offset - segment_offset
-
-                if size == 0:
-                    continue
-
-                if segment_offset <= offset < segment_offset + segment_size:
-                    if section['sh_type'] == 'SHT_NOBITS':
-                        continue
-
-                    if (section['sh_flags'] & SH_FLAGS.SHF_ALLOC) == 0:
-                        continue
-
-                    self._segments.add(Segment(address,
-                                               address + size,
-                                               data[offset:offset + size],
-                                               self.word_size_bytes),
-                                       overwrite)
+        return length
 
     def add_microchip_hex(self, records, overwrite=False):
         """Add given Microchip HEX data.
@@ -1177,138 +1377,6 @@ class BinFile:
 
         for segment in self.segments:
             segment.word_size_bytes = 2
-
-    def add_file(self, filename, overwrite=False):
-        """Open given file and add its data by guessing its format. The format
-        must be Motorola S-Records, Intel HEX, TI-TXT. Set `overwrite`
-        to ``True`` to allow already added data to be overwritten.
-
-        """
-
-        with open(filename, 'r') as fin:
-            try:
-                data = fin.read()
-            except UnicodeDecodeError:
-                raise UnsupportedFileFormatError()
-
-        self.add(data, overwrite)
-
-    def add_srec_file(self, filename, overwrite=False):
-        """Open given Motorola S-Records file and add its records. Set
-        `overwrite` to ``True`` to allow already added data to be
-        overwritten.
-
-        """
-
-        with open(filename, 'r') as fin:
-            self.add_srec(fin.read(), overwrite)
-
-    def add_ihex_file(self, filename, overwrite=False):
-        """Open given Intel HEX file and add its records. Set `overwrite` to
-        ``True`` to allow already added data to be overwritten.
-
-        """
-
-        with open(filename, 'r') as fin:
-            self.add_ihex(fin.read(), overwrite)
-
-    def add_ti_txt_file(self, filename, overwrite=False):
-        """Open given TI-TXT file and add its contents. Set `overwrite` to
-        ``True`` to allow already added data to be overwritten.
-
-        """
-
-        with open(filename, 'r') as fin:
-            self.add_ti_txt(fin.read(), overwrite)
-
-    def add_verilog_vmem_file(self, filename, overwrite=False):
-        """Open given Verilog VMEM file and add its contents. Set `overwrite` to
-        ``True`` to allow already added data to be overwritten.
-
-        """
-
-        with open(filename, 'r') as fin:
-            self.add_verilog_vmem(fin.read(), overwrite)
-
-    def add_binary_file(self, filename, address=0, overwrite=False):
-        """Open given binary file and add its contents. Set `overwrite` to
-        ``True`` to allow already added data to be overwritten.
-
-        """
-
-        with open(filename, 'rb') as fin:
-            self.add_binary(fin.read(), address, overwrite)
-
-    def add_elf_file(self, filename, overwrite=False):
-        """Open given ELF file and add its contents. Set `overwrite` to
-        ``True`` to allow already added data to be overwritten.
-
-        """
-
-        with open(filename, 'rb') as fin:
-            self.add_elf(fin.read(), overwrite)
-
-    def add_microchip_hex_file(self, filename, overwrite=False):
-        """Open given Microchip HEX file and add its contents. Set `overwrite`
-        to ``True`` to allow already added data to be overwritten.
-
-        """
-
-        with open(filename, 'r') as fin:
-            self.add_microchip_hex(fin.read(), overwrite)
-
-    def as_srec(self, number_of_data_bytes=32, address_length_bits=32):
-        """Format the binary file as Motorola S-Records records and return
-        them as a string.
-
-        `number_of_data_bytes` is the number of data bytes in each
-        record.
-
-        `address_length_bits` is the number of address bits in each
-        record.
-
-        >>> print(binfile.as_srec())
-        S32500000100214601360121470136007EFE09D219012146017E17C20001FF5F16002148011973
-        S32500000120194E79234623965778239EDA3F01B2CA3F0156702B5E712B722B73214601342199
-        S5030002FA
-
-        """
-
-        header = []
-
-        if self._header is not None:
-            record = pack_srec('0', 0, len(self._header), self._header)
-            header.append(record)
-
-        type_ = str((address_length_bits // 8) - 1)
-
-        if type_ not in '123':
-            raise Error(f"expected data record type 1..3, but got {type_}")
-
-        data = [pack_srec(type_, address, len(data), data)
-                for address, data in self._segments.chunks(
-                        number_of_data_bytes // self.word_size_bytes)]
-        number_of_records = len(data)
-
-        if number_of_records <= 0xffff:
-            footer = [pack_srec('5', number_of_records, 0, None)]
-        elif number_of_records <= 0xffffff:
-            footer = [pack_srec('6', number_of_records, 0, None)]
-        else:
-            raise Error(f'too many records {number_of_records}')
-
-        # Add the execution start address.
-        if self.execution_start_address is not None:
-            if type_ == '1':
-                record = pack_srec('9', self.execution_start_address, 0, None)
-            elif type_ == '2':
-                record = pack_srec('8', self.execution_start_address, 0, None)
-            else:
-                record = pack_srec('7', self.execution_start_address, 0, None)
-
-            footer.append(record)
-
-        return '\n'.join(header + data + footer) + '\n'
 
     def as_ihex(self, number_of_data_bytes=32, address_length_bits=32):
         """Format the binary file as Intel HEX records and return them as a
@@ -1426,375 +1494,65 @@ class BinFile:
 
         return '\n'.join(data_address + footer) + '\n'
 
-    def as_ti_txt(self):
-        """Format the binary file as a TI-TXT file and return it as a string.
-
-        >>> print(binfile.as_ti_txt())
-        @0100
-        21 46 01 36 01 21 47 01 36 00 7E FE 09 D2 19 01
-        21 46 01 7E 17 C2 00 01 FF 5F 16 00 21 48 01 19
-        19 4E 79 23 46 23 96 57 78 23 9E DA 3F 01 B2 CA
-        3F 01 56 70 2B 5E 71 2B 72 2B 73 21 46 01 34 21
-        q
+    def add_binary_file(self, filename, address=0, overwrite=False):
+        """Open given binary file and add its contents. Set `overwrite` to
+        ``True`` to allow already added data to be overwritten.
 
         """
 
-        lines = []
-        number_of_data_words = TI_TXT_BYTES_PER_LINE // self.word_size_bytes
+        with open(filename, 'rb') as fin:
+            self.add_binary(fin.read(), address, overwrite)
 
-        for segment in self._segments:
-            lines.append(f'@{segment.address:04X}')
-
-            for _, data in segment.chunks(number_of_data_words):
-                lines.append(' '.join(f'{byte:02X}' for byte in data))
-
-        lines.append('q')
-
-        return '\n'.join(lines) + '\n'
-
-    def as_verilog_vmem(self):
-        """Format the binary file as a Verilog VMEM file and return it as a string.
-
-        >>> print(binfile.as_verilog_vmem())
+    def add_srec(self, records, overwrite=False):
+        """Add given Motorola S-Records string. Set `overwrite` to ``True`` to
+        allow already added data to be overwritten.
 
         """
 
-        lines = []
-
-        if self._header is not None:
-            lines.append(f'/* {self.header} */')
-
-        for segment in self._segments:
-            for address, data in segment.chunks(32 // self.word_size_bytes):
-                words = []
-
-                for i in range(0, len(data), self.word_size_bytes):
-                    word = ''
-
-                    for byte in data[i:i + self.word_size_bytes]:
-                        word += f'{byte:02X}'
-
-                    words.append(word)
-
-                data_hex = ' '.join(words)
-                lines.append(f'@{address:08X} {data_hex}')
-
-        return '\n'.join(lines) + '\n'
-
-    def as_binary(self,
-                  minimum_address=None,
-                  maximum_address=None,
-                  padding=None):
-        """Return a byte string of all data within given address range.
-
-        `minimum_address` is the absolute minimum address of the
-        resulting binary data (including). By default this is the
-        minimum address in the binary.
-
-        `maximum_address` is the absolute maximum address of the
-        resulting binary data (excluding). By default this is the
-        maximum address in the binary plus one.
-
-        `padding` is the word value of the padding between
-        non-adjacent segments. Give as a bytes object of length 1 when
-        the word size is 8 bits, length 2 when the word size is 16
-        bits, and so on. By default the padding is ``b'\\xff' *
-        word_size_bytes``.
-
-        >>> binfile.as_binary()
-        bytearray(b'!F\\x016\\x01!G\\x016\\x00~\\xfe\\t\\xd2\\x19\\x01!F\\x01~\\x17\\xc2\\x00\\x01
-        \\xff_\\x16\\x00!H\\x01\\x19\\x19Ny#F#\\x96Wx#\\x9e\\xda?\\x01\\xb2\\xca?\\x01Vp+^q+r+s!
-        F\\x014!')
-
-        """
-
-        if len(self._segments) == 0:
-            return b''
-
-        if minimum_address is None:
-            current_maximum_address = self.minimum_address
-        else:
-            current_maximum_address = minimum_address
-
-        if maximum_address is None:
-            maximum_address = self.maximum_address
-
-        if current_maximum_address >= maximum_address:
-            return b''
-
-        if padding is None:
-            padding = b'\xff' * self.word_size_bytes
-
-        binary = bytearray()
-
-        for address, data in self._segments:
-            length = len(data) // self.word_size_bytes
-
-            # Discard data below the minimum address.
-            if address < current_maximum_address:
-                if address + length <= current_maximum_address:
-                    continue
-
-                offset = (current_maximum_address - address) * self.word_size_bytes
-                data = data[offset:]
-                length = len(data) // self.word_size_bytes
-                address = current_maximum_address
-
-            # Discard data above the maximum address.
-            if address + length > maximum_address:
-                if address < maximum_address:
-                    size = (maximum_address - address) * self.word_size_bytes
-                    data = data[:size]
-                    length = len(data) // self.word_size_bytes
-                elif maximum_address >= current_maximum_address:
-                    binary += padding * (maximum_address - current_maximum_address)
-                    break
-
-            binary += padding * (address - current_maximum_address)
-            binary += data
-            current_maximum_address = address + length
-
-        return binary
-
-    def as_array(self, minimum_address=None, padding=None, separator=', '):
-        """Format the binary file as a string values separated by given
-        separator `separator`. This function can be used to generate
-        array initialization code for C and other languages.
-
-        `minimum_address` is the absolute minimum address of the
-        resulting binary data. By default this is the minimum address
-        in the binary.
-
-        `padding` is the word value of the padding between
-        non-adjacent segments. Give as a bytes object of length 1 when
-        the word size is 8 bits, length 2 when the word size is 16
-        bits, and so on. By default the padding is ``b'\\xff' *
-        word_size_bytes``.
-
-        >>> binfile.as_array()
-        '0x21, 0x46, 0x01, 0x36, 0x01, 0x21, 0x47, 0x01, 0x36, 0x00, 0x7e,
-         0xfe, 0x09, 0xd2, 0x19, 0x01, 0x21, 0x46, 0x01, 0x7e, 0x17, 0xc2,
-         0x00, 0x01, 0xff, 0x5f, 0x16, 0x00, 0x21, 0x48, 0x01, 0x19, 0x19,
-         0x4e, 0x79, 0x23, 0x46, 0x23, 0x96, 0x57, 0x78, 0x23, 0x9e, 0xda,
-         0x3f, 0x01, 0xb2, 0xca, 0x3f, 0x01, 0x56, 0x70, 0x2b, 0x5e, 0x71,
-         0x2b, 0x72, 0x2b, 0x73, 0x21, 0x46, 0x01, 0x34, 0x21'
-
-        """
-
-        binary_data = self.as_binary(minimum_address,
-                                     padding=padding)
-        words = []
-
-        for offset in range(0, len(binary_data), self.word_size_bytes):
-            word = 0
-
-            for byte in binary_data[offset:offset + self.word_size_bytes]:
-                word <<= 8
-                word += byte
-
-            words.append(f'0x{word:02x}')
-
-        return separator.join(words)
-
-    def as_hexdump(self):
-        """Format the binary file as a hexdump and return it as a string.
-
-        >>> print(binfile.as_hexdump())
-        00000100  21 46 01 36 01 21 47 01  36 00 7e fe 09 d2 19 01  |!F.6.!G.6.~.....|
-        00000110  21 46 01 7e 17 c2 00 01  ff 5f 16 00 21 48 01 19  |!F.~....._..!H..|
-        00000120  19 4e 79 23 46 23 96 57  78 23 9e da 3f 01 b2 ca  |.Ny#F#.Wx#..?...|
-        00000130  3f 01 56 70 2b 5e 71 2b  72 2b 73 21 46 01 34 21  |?.Vp+^q+r+s!F.4!|
-
-        """
-
-        # Empty file?
-        if len(self) == 0:
-            return '\n'
-
-        non_dot_characters = set(string.printable)
-        non_dot_characters -= set(string.whitespace)
-        non_dot_characters |= set(' ')
-
-        def align_to_line(address):
-            return address - (address % (16 // self.word_size_bytes))
-
-        def padding(length):
-            return [None] * length
-
-        def format_line(address, data):
-            """`data` is a list of integers and None for unused elements.
-
-            """
-
-            data += padding(16 - len(data))
-            hexdata = []
-
-            for byte in data:
-                if byte is not None:
-                    elem = f'{byte:02x}'
-                else:
-                    elem = '  '
-
-                hexdata.append(elem)
-
-            first_half = ' '.join(hexdata[0:8])
-            second_half = ' '.join(hexdata[8:16])
-            text = ''
-
-            for byte in data:
-                if byte is None:
-                    text += ' '
-                elif chr(byte) in non_dot_characters:
-                    text += chr(byte)
-                else:
-                    text += '.'
-
-            return (f'{address:08x}  {first_half:23s}  {second_half:23s}  |'
-                    f'{text:16s}|')
-
-        # Format one line at a time.
-        lines = []
-        line_address = align_to_line(self.minimum_address)
-        line_data = []
-
-        for chunk in self._segments.chunks(16 // self.word_size_bytes,
-                                           16 // self.word_size_bytes):
-            aligned_chunk_address = align_to_line(chunk.address)
-
-            if aligned_chunk_address > line_address:
-                lines.append(format_line(line_address, line_data))
-
-                if aligned_chunk_address > line_address + 16:
-                    lines.append('...')
-
-                line_address = aligned_chunk_address
-                line_data = []
-
-            line_data += padding((chunk.address - line_address) * self.word_size_bytes
-                                 - len(line_data))
-            line_data += [byte for byte in chunk.data]
-
-        lines.append(format_line(line_address, line_data))
-
-        return '\n'.join(lines) + '\n'
-
-    def fill(self, value=None, max_words=None):
-        """Fill empty space between segments.
-
-        `value` is the value which is used to fill the empty space. By
-        default the value is ``b'\\xff' * word_size_bytes``.
-
-        `max_words` is the maximum number of words to fill between the
-        segments. Empty space which larger than this is not
-        touched. If ``None``, all empty space is filled.
-
-        """
-
-        if value is None:
-            value = b'\xff' * self.word_size_bytes
-
-        previous_segment_maximum_address = None
-        fill_segments = []
-
-        for address, data in self._segments:
-            address *= self.word_size_bytes
-            maximum_address = address + len(data)
-
-            if previous_segment_maximum_address is not None:
-                fill_size = address - previous_segment_maximum_address
-                fill_size_words = fill_size // self.word_size_bytes
-
-                if max_words is None or fill_size_words <= max_words:
-                    fill_segments.append(Segment(
-                        previous_segment_maximum_address,
-                        previous_segment_maximum_address + fill_size,
-                        value * fill_size_words,
-                        self.word_size_bytes))
-
-            previous_segment_maximum_address = maximum_address
-
-        for segment in fill_segments:
-            self._segments.add(segment)
-
-    def exclude(self, minimum_address, maximum_address):
-        """Exclude given range and keep the rest.
-
-        `minimum_address` is the first word address to exclude
-        (including).
-
-        `maximum_address` is the last word address to exclude
-        (excluding).
-
-        """
-
-        if maximum_address < minimum_address:
-            raise Error('bad address range')
-
-        minimum_address *= self.word_size_bytes
-        maximum_address *= self.word_size_bytes
-        self._segments.remove(minimum_address, maximum_address)
-
-    def crop(self, minimum_address, maximum_address):
-        """Keep given range and discard the rest.
-
-        `minimum_address` is the first word address to keep
-        (including).
-
-        `maximum_address` is the last word address to keep
-        (excluding).
-
-        """
-
-        minimum_address *= self.word_size_bytes
-        maximum_address *= self.word_size_bytes
-        maximum_address_address = self._segments.maximum_address
-        self._segments.remove(0, minimum_address)
-        self._segments.remove(maximum_address, maximum_address_address)
-
-    def info(self):
-        """Return a string of human readable information about the binary
-        file.
-
-        .. code-block:: python
-
-           >>> print(binfile.info())
-           Data ranges:
-
-               0x00000100 - 0x00000140 (64 bytes)
-
-        """
-
-        info = ''
-
-        if self._header is not None:
-            if self._header_encoding is None:
-                header = ''
-
-                for b in self.header:
-                    if chr(b) in string.printable:
-                        header += chr(b)
-                    else:
-                        header += f'\\x{b:02x}'
-            else:
-                header = self.header
-
-            info += f'Header:                  "{header}"\n'
-
-        if self.execution_start_address is not None:
-            info += (f'Execution start address: '
-                     f'0x{self.execution_start_address:08x}\n')
-
-        info += 'Data ranges:\n\n'
-
-        for address, data in self._segments:
-            minimum_address = address
-            size = len(data)
-            maximum_address = (minimum_address + size // self.word_size_bytes)
-            info += 4 * ' '
-            info += (f'0x{minimum_address:08x} - 0x{maximum_address:08x} '
-                     f'({format_size(size, binary=True)})\n')
-
-        return info
+        for record in StringIO(records):
+            record = record.strip()
+
+            # Ignore blank lines.
+            if not record:
+                continue
+
+            type_, address, size, data = unpack_srec(record)
+
+            if type_ == '0':
+                self._header = data
+            elif type_ in '123':
+                address *= self.word_size_bytes
+                self._segments.add(Segment(address,
+                                           address + size,
+                                           data,
+                                           self.word_size_bytes),
+                                   overwrite)
+            elif type_ in '789':
+                self.execution_start_address = address
+
+    def __init__(self,
+                 filenames=None,
+                 overwrite=False,
+                 word_size_bits=DEFAULT_WORD_SIZE_BITS,
+                 header_encoding='utf-8'):
+        if (word_size_bits % 8) != 0:
+            raise Error(
+                f'word size must be a multiple of 8 bits, but got {word_size_bits} '
+                f'bits')
+
+        self.word_size_bits = word_size_bits
+        self.word_size_bytes = (word_size_bits // 8)
+        self._header_encoding = header_encoding
+        self._header = None
+        self._execution_start_address = None
+        self._segments = Segments(self.word_size_bytes)
+
+        if filenames is not None:
+            if isinstance(filenames, str):
+                filenames = [filenames]
+
+            for filename in filenames:
+                self.add_file(filename, overwrite=overwrite)
 
     def layout(self):
         """Return the memory layout as a string.
@@ -1836,6 +1594,248 @@ class BinFile:
             chunk_address += chunk_size
 
         return output + '\n'
+
+    def as_srec(self, number_of_data_bytes=32, address_length_bits=32):
+        """Format the binary file as Motorola S-Records records and return
+        them as a string.
+
+        `number_of_data_bytes` is the number of data bytes in each
+        record.
+
+        `address_length_bits` is the number of address bits in each
+        record.
+
+        >>> print(binfile.as_srec())
+        S32500000100214601360121470136007EFE09D219012146017E17C20001FF5F16002148011973
+        S32500000120194E79234623965778239EDA3F01B2CA3F0156702B5E712B722B73214601342199
+        S5030002FA
+
+        """
+
+        header = []
+
+        if self._header is not None:
+            record = pack_srec('0', 0, len(self._header), self._header)
+            header.append(record)
+
+        type_ = str((address_length_bits // 8) - 1)
+
+        if type_ not in '123':
+            raise Error(f"expected data record type 1..3, but got {type_}")
+
+        data = [pack_srec(type_, address, len(data), data)
+                for address, data in self._segments.chunks(
+                        number_of_data_bytes // self.word_size_bytes)]
+        number_of_records = len(data)
+
+        if number_of_records <= 0xffff:
+            footer = [pack_srec('5', number_of_records, 0, None)]
+        elif number_of_records <= 0xffffff:
+            footer = [pack_srec('6', number_of_records, 0, None)]
+        else:
+            raise Error(f'too many records {number_of_records}')
+
+        # Add the execution start address.
+        if self.execution_start_address is not None:
+            if type_ == '1':
+                record = pack_srec('9', self.execution_start_address, 0, None)
+            elif type_ == '2':
+                record = pack_srec('8', self.execution_start_address, 0, None)
+            else:
+                record = pack_srec('7', self.execution_start_address, 0, None)
+
+            footer.append(record)
+
+        return '\n'.join(header + data + footer) + '\n'
+
+    def add_ihex_file(self, filename, overwrite=False):
+        """Open given Intel HEX file and add its records. Set `overwrite` to
+        ``True`` to allow already added data to be overwritten.
+
+        """
+
+        with open(filename, 'r') as fin:
+            self.add_ihex(fin.read(), overwrite)
+
+    def add_binary(self, data, address=0, overwrite=False):
+        """Add given data at given address. Set `overwrite` to ``True`` to
+        allow already added data to be overwritten.
+
+        """
+
+        address *= self.word_size_bytes
+        self._segments.add(Segment(address,
+                                   address + len(data),
+                                   bytearray(data),
+                                   self.word_size_bytes),
+                           overwrite)
+
+    @property
+    def maximum_address(self):
+        """The maximum address of the data plus one, or ``None`` if the file
+        is empty.
+
+        """
+
+        maximum_address = self._segments.maximum_address
+
+        if maximum_address is not None:
+            maximum_address //= self.word_size_bytes
+
+        return maximum_address
+
+    def __str__(self):
+        return str(self._segments)
+
+    def fill(self, value=None, max_words=None):
+        """Fill empty space between segments.
+
+        `value` is the value which is used to fill the empty space. By
+        default the value is ``b'\\xff' * word_size_bytes``.
+
+        `max_words` is the maximum number of words to fill between the
+        segments. Empty space which larger than this is not
+        touched. If ``None``, all empty space is filled.
+
+        """
+
+        if value is None:
+            value = b'\xff' * self.word_size_bytes
+
+        previous_segment_maximum_address = None
+        fill_segments = []
+
+        for address, data in self._segments:
+            address *= self.word_size_bytes
+            maximum_address = address + len(data)
+
+            if previous_segment_maximum_address is not None:
+                fill_size = address - previous_segment_maximum_address
+                fill_size_words = fill_size // self.word_size_bytes
+
+                if max_words is None or fill_size_words <= max_words:
+                    fill_segments.append(Segment(
+                        previous_segment_maximum_address,
+                        previous_segment_maximum_address + fill_size,
+                        value * fill_size_words,
+                        self.word_size_bytes))
+
+            previous_segment_maximum_address = maximum_address
+
+        for segment in fill_segments:
+            self._segments.add(segment)
+
+    @property
+    def segments(self):
+        """The segments object. Can be used to iterate over all segments in
+        the binary.
+
+        Below is an example iterating over all segments, two in this
+        case, and printing them.
+
+        >>> for segment in binfile.segments:
+        ...     print(segment)
+        ...
+        Segment(address=0, data=bytearray(b'\\x00\\x01\\x02'))
+        Segment(address=10, data=bytearray(b'\\x03\\x04\\x05'))
+
+        All segments can be split into smaller pieces using the
+        `chunks(size=32, alignment=1)` method.
+
+        >>> for chunk in binfile.segments.chunks(2):
+        ...     print(chunk)
+        ...
+        Segment(address=0, data=bytearray(b'\\x00\\x01'))
+        Segment(address=2, data=bytearray(b'\\x02'))
+        Segment(address=10, data=bytearray(b'\\x03\\x04'))
+        Segment(address=12, data=bytearray(b'\\x05'))
+
+        Each segment can be split into smaller pieces using the
+        `chunks(size=32, alignment=1)` method on a single segment.
+
+        >>> for segment in binfile.segments:
+        ...     print(segment)
+        ...     for chunk in segment.chunks(2):
+        ...         print(chunk)
+        ...
+        Segment(address=0, data=bytearray(b'\\x00\\x01\\x02'))
+        Segment(address=0, data=bytearray(b'\\x00\\x01'))
+        Segment(address=2, data=bytearray(b'\\x02'))
+        Segment(address=10, data=bytearray(b'\\x03\\x04\\x05'))
+        Segment(address=10, data=bytearray(b'\\x03\\x04'))
+        Segment(address=12, data=bytearray(b'\\x05'))
+
+        """
+
+        return self._segments
+
+    @property
+    def header(self):
+        """The binary file header, or ``None`` if missing. See
+        :class:`BinFile's<.BinFile>` `header_encoding` argument for
+        encoding options.
+
+        """
+
+        if self._header_encoding is None:
+            return self._header
+        else:
+            return self._header.decode(self._header_encoding)
+
+    def add(self, data, overwrite=False):
+        """Add given data string by guessing its format. The format must be
+        Motorola S-Records, Intel HEX or TI-TXT. Set `overwrite` to
+        ``True`` to allow already added data to be overwritten.
+
+        """
+
+        if is_srec(data):
+            self.add_srec(data, overwrite)
+        elif is_ihex(data):
+            self.add_ihex(data, overwrite)
+        elif is_ti_txt(data):
+            self.add_ti_txt(data, overwrite)
+        elif is_verilog_vmem(data):
+            self.add_verilog_vmem(data, overwrite)
+        else:
+            raise UnsupportedFileFormatError()
+
+    @header.setter
+    def header(self, header):
+        if self._header_encoding is None:
+            if not isinstance(header, bytes):
+                raise TypeError(f'expected a bytes object, but got {type(header)}')
+
+            self._header = header
+        else:
+            self._header = header.encode(self._header_encoding)
+
+    def exclude(self, minimum_address, maximum_address):
+        """Exclude given range and keep the rest.
+
+        `minimum_address` is the first word address to exclude
+        (including).
+
+        `maximum_address` is the last word address to exclude
+        (excluding).
+
+        """
+
+        if maximum_address < minimum_address:
+            raise Error('bad address range')
+
+        minimum_address *= self.word_size_bytes
+        maximum_address *= self.word_size_bytes
+        self._segments.remove(minimum_address, maximum_address)
+
+    def add_ti_txt_file(self, filename, overwrite=False):
+        """Open given TI-TXT file and add its contents. Set `overwrite` to
+        ``True`` to allow already added data to be overwritten.
+
+        """
+
+        with open(filename, 'r') as fin:
+            self.add_ti_txt(fin.read(), overwrite)
 
 
 def _do_info(args):
