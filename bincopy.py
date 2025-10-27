@@ -286,10 +286,6 @@ def pretty_ti_txt(line):
 
     if line.startswith('@'):
         line = '\033[0;33m' + line + '\033[0m (segment address)'
-    elif line == 'q':
-        line = '\033[0;35m' + line + '\033[0m (end of file)'
-    else:
-        line += ' (data)'
 
     return line
 
