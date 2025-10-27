@@ -2033,6 +2033,7 @@ def _do_as_srec(args):
 
 
 def _do_as_ihex(args):
+    """TODO: Implement this function"""
     for binfile in args.binfile:
         bf = BinFile()
         bf.add_file(binfile)
