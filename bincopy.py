@@ -2004,8 +2004,7 @@ def _do_convert(args):
             with open(args.outfile, 'w') as fout:
                 fout.write(converted)
         else:
-            with open(args.outfile, 'wb') as fout:
-                fout.write(converted)
+            pass
 
 
 def _do_pretty(args):
