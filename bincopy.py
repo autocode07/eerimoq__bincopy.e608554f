@@ -1363,14 +1363,9 @@ class BinFile:
                 extended_segment_address = (4096 * (address >> 16))
 
                 if extended_segment_address > 0xffff:
-                    extended_segment_address = 0xffff
+                    pass
 
                 address_lower = (address - 16 * extended_segment_address)
-                packed = pack_ihex(
-                    IHEX_EXTENDED_SEGMENT_ADDRESS,
-                    0,
-                    2,
-                    binascii.unhexlify(f'{extended_segment_address:04X}'))
                 data_address.append(packed)
 
             return address_lower, extended_segment_address
