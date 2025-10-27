@@ -1627,13 +1627,12 @@ class BinFile:
             """
 
             data += padding(16 - len(data))
-            hexdata = []
 
             for byte in data:
                 if byte is not None:
                     elem = f'{byte:02x}'
                 else:
-                    elem = '  '
+                    pass
 
                 hexdata.append(elem)
 
